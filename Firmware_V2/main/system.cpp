@@ -7,7 +7,7 @@ CI2C I2C;
 
 void CSavedData::applySettings() // init the 3 motors based on saved data..
 {
-    motor1.init(-raAmplitude/2, raAmplitude/2, 0.0, uint32_t(ra.maxPos*raAmplitude/360.0), ra.maxSpd, ra.maxSpd*1000/ra.msToSpd, (invertAxes&2)!=0, stepPinRa, adrRa, 31);
+    motor1.init(-raAmplitude/2.0, raAmplitude/2.0, 0.0, uint32_t(ra.maxPos*raAmplitude/360.0), ra.maxSpd, ra.maxSpd*1000/ra.msToSpd, (invertAxes&2)!=0, stepPinRa, adrRa, 31);
     motor2.init(-180.0, 180.0, 0.0, dec.maxPos, dec.maxSpd, dec.maxSpd*1000/dec.msToSpd, (invertAxes&1)!=0, stepPinDec, adrDec, 31);
     // the /2 are because we only use 1/2 of the range of the motor!
     motorFocus.init(-focMaxStp/2, focMaxStp/2, 0, focMaxStp<<8, focMaxSpd<<8, (focMaxSpd<<8)*1000/focAcc, (invertAxes&4)!=0, stepPinFoc, adrFoc, 5);
@@ -21,8 +21,9 @@ CSavedData savedData;
 // this is a generic "serial" style comunication with the remote computer or other.
 // has virtual functions for read/write and the main process command functions
 class CSerial { public:
-    static CSerial *serials[3];
-    CSerial() { 
+    static CSerial *serials[3]; // This allows for creation of serial coms on the fly and handeling later with various counts depending on configuration. MUST BE LARGE ENOUGHT! At the moment ok with USB, BT and external serial...
+    CSerial() 
+    { 
         r= w= inbuf; colum= nullptr; o= outBuf;
         int i=0; while (serials[i]!=nullptr) i++; serials[i]= this;
     }
@@ -38,9 +39,10 @@ class CSerial { public:
         return nb;
     }
     void flush(char c) { *o++= c; sendBuf(); } // add c in buffer (usually #) and send the buffer...
-    void printHex2(uint32_t v, int8_t l) // send a l digit hex number to output buffer
+    void printHex2(uint32_t v, int8_t l) // send a l digit hex number to output buffer. Written in high to low order (80 = 128dec)
     {
         char const hexstr[]= "0123456789ABCDEF";
+        if (o+l>=outBuf+sizeof(outBuf)) { sendBuf(); o= outBuf; } // flush if it does not fit!
         while (--l>=0) *o++= hexstr[((v>>(4*l)))&15];
     }
     static uint32_t readHex(char *&r, int8_t cnt) // read an hex value from the input buffer...
@@ -58,7 +60,6 @@ class CSerial { public:
     void process()
     {
         read(size_t(inbuf+sizeof(inbuf)-w), 0); // read as much as possible...
-        // if (w!=r) { *w= 0; printf("process %s\n", r); }
         ///////////////////////////////////////////
         // serial input processing
         // ! -> returns 56 hex characters. pos in Dec(6), Ra(6), focusser(6), 1 byte (2 chr) of status bits, millis_timer(6), meridian_value(6), uncounted_steps(6), raPos(8), decPos(8), power and sideralspeed(2). Then a #
@@ -74,13 +75,13 @@ class CSerial { public:
                 printHex2(int32_t(scope.decActual*3600), 6); printHex2(int32_t(scope.raActual*3600), 6); printHex2(int32_t(motorFocus.posInReal()), 6);
                 // bit 0: moving, bit 1: focus moving, bit 2: side of pier, bit 3: meridian swapping, bit 4: flip disabled,
                 // bit 5: tracking disabled, bit 6: power, bit 7: guiding
-                printHex2((scope.getSlewing()?1:0) | (motorFocus.isMoving()?2:0) | (scope.scopeEast ? 0:4) | (scope.flipping?8:0) | (scope.tracking?0:32) | (scope.isPulseGuiding()?128:0), 2);
+                printHex2((scope.getSlewing()?1:0) | (motorFocus.isMoving()?2:0) | (scope.scopeEast ? 0:4) | (scope.flipping?8:0) | (scope.tracking?0:32) | (scope.isPulseGuiding()?128:0) | (scope.motorOff?0:64), 2);
                 printHex2(nowms(), 6);                               // this allows to verify time drift
                 printHex2(uint32_t(scope.raMotorDegToRa(0.0)), 6);   // This allows to check if something will cause a flip or not... (know what RA is the middle of the RA range
                 printHex2(-1, 6);                                    // MRa.countAllUncountedSteps: not used anymore. mark it as a new mount...
                 printHex2(motor1.getPos(), 8); printHex2(motor2.getPos(), 8); // motor mechanical position ra for flip calculation. dec not used at this point
-                printHex2(scope.sideralRateType<<5, 2);              // powercount and gps not used...
-                // sendBNO(serial); // as needed
+                printHex2(((!scope.tracking)?0:scope.sideralRateType+1)<<5, 2);              // powercount and gps not used...
+                if (uint32_t *bno= getBNOData()) { int32_t l= *bno++/4; while (--l>=0) printHex2(*bno++, 8); }
                 flush('#');
                 continue;
             }
@@ -107,6 +108,7 @@ class CSerial { public:
 
             if (c==':') colum= r; if (colum==nullptr) continue;          // nothing until ':' (line start)...
             if (c!='#' && c!='\n') continue;                             // not end of line... get next character
+            //{ char t= *r; *r= 0; printf("cmd: %s\r\n", colum); *r= t; } // no printf...
             char c0=colum[0], c1=colum[1], *d= colum+2; colum= nullptr;  // mark line done but save command...
 
             if (c0=='$' && c1=='P') { scope.technicalFlip= true; continue; } // tel lthe systeo that it's the other way around!
@@ -128,8 +130,9 @@ class CSerial { public:
             // All the commands from there on will take 1 or 2 inputs. In 8 char hex form most significant nible first in our input... We read them...
             int32_t n1= readHex(d, 8); int32_t n2= readHex(d, 8); 
             if (c0=='M' && c1=='G') { scope.slew(n1/3600.0, n2/3600.0, false); continue; } 
-            if (c0=='M' && c1=='g') { scope.parking= true; continue; // use the new parking system. But then the motor pos are ignored...
-                motor1.goToPos(n1); motor2.goToPos(n2); continue; } // go to steps (used for park and test motor)
+            if (c0=='M' && c1=='g') { scope.park(n1, n2); continue; } // go to motor steps (used for park and test motor). Used to be go to step in older code...
+            if (c0=='M' && c1=='o') { scope.turnOff(true); continue; }  // turn off
+            if (c0=='M' && c1=='O') { scope.turnOff(false); continue; } // turn on
             if (c0=='M' && c1=='S') { scope.synctocoordinates(n1/3600.0, n2/3600.0); continue; } 
             if (c0=='M' && c1=='t') { scope.setJulianSecSince2026(n1); continue; } // n1 is number of sec since jan1 2026 in julian days
             if (c0=='M' && c1=='d') { scope.moveDec(n1/3600.0); continue; } // :Mdspd(8)# (move dec in direction at speed)
@@ -148,20 +151,27 @@ class CSerial { public:
             if (c0=='F' && c1=='G') { motorFocus.goTo(n1); continue; } // -> start the motor toward destination
             if (c0=='F' && c1=='M') { motorFocus.goAtSpeed(n1); continue; } // :FMxxxxxxxx# move out if x is >0, else in. x is 8 hex chars
             // BNO commands
-            //if (t1('B')) { execBNO(n1, n2); continue; }
+            if (c0=='B') 
+            { 
+                uint32_t *d= execBNO(c1, n1, n2); if (d==nullptr) continue;
+                // Write output if needed!
+                uint8_t *s= (uint8_t*)(d+1); for (uint32_t i=0; i<*d; i++) printHex2(s[i], 2);
+                flush('#');
+                continue; 
+            }
         }
-        if (colum==nullptr) r= w= inbuf; // no :, we just flush the buffer...
-        else { memcpy(inbuf, colum, w-colum); w-= w-colum; r= inbuf; } // remove data..
+        if (colum==nullptr) r= w= inbuf; // no ':' we flush the buffer...
+        else if (inbuf!=colum) { memcpy(inbuf, colum, w-colum); w-= colum-inbuf; r-= colum-inbuf; colum= inbuf; } // remove data before column..
     }
 };
-CSerial *CSerial::serials[3];
+CSerial *CSerial::serials[3]; // Up to 3 serial comunications... Might need to change when multi BT is added...
 
 
 
 
 
 
-#ifdef IDF_VER
+#ifdef ESP_PLATFORM
 #include "nvs_flash.h"
 #include "nvs.h"
 static nvs_handle_t saveLoadHandle= 0xffffffff;
@@ -209,11 +219,23 @@ void HWLoop(void*)
     ESP_ERROR_CHECK(gptimer_set_alarm_action(gptimer, &alarm_config1));
     ESP_ERROR_CHECK(gptimer_enable(gptimer));
     ESP_ERROR_CHECK(gptimer_start(gptimer));
+    motorFocus.onOff(false); int focOffCount= 0;
     while (true)
     {
         uint64_t now= nowus();
         scope.HWLoop(now);
-        motor1.quantize(); motor2.quantize(); motorFocus.quantize();
+        motor1.quantize(); motor2.quantize();
+
+        // Handle focus with auto on and auto off after 5s...
+        if (motorFocus.isMoving()) 
+        { if (motorFocus.isOff()) { motorFocus.onOff(true); focOffCount= 50*CMotor::quantizationPerSecond; } } // not at destination. ensures that motor is on and reset focOffCount timer
+        else { 
+            if (!motorFocus.isOff()) // at destination and motor not off...
+                if (--focOffCount==0) motorFocus.onOff(false); // after delay, turn motor off....
+        }
+        motorFocus.quantize(); // Quantize (in fact, it should not be needed when motor is off??? could I optimize?
+
+        // delay until redo...
         vTaskDelay(1000/(CMotor::quantizationPerSecond*portTICK_PERIOD_MS));
     }
 }
@@ -258,6 +280,26 @@ class CBLESerial : public CSerial { public:
     void sendBuf() override { ble_uart_tx((uint8_t*)outBuf, o-outBuf); o= outBuf; } // 100ms should be enough to send a lot of data...
 } BLESerial;
 
+#ifdef HARMONIC_MAIN
+////////////////////
+// Use serial link to external control board to Harmonic controler
+#include "driver/usb_serial_jtag.h"
+class CUartSerial : public CSerial { public:
+    void begin() override
+    {
+        // uart at 400kb/s. Send 1 message (8 bytes) = 0.2ms
+        const uart_config_t uart_config = { .baud_rate= 9600, .data_bits= UART_DATA_8_BITS, .parity= UART_PARITY_DISABLE, .stop_bits= UART_STOP_BITS_1, .flow_ctrl= UART_HW_FLOWCTRL_DISABLE };
+        if (uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0)==ESP_OK) // will fail on calls after call 1.... so will only install the driver once for all motors...
+        {
+            uart_param_config(UART_NUM_0, &uart_config);
+            uart_set_pin(UART_NUM_0, JoystickTx, JoystickRx, -1, -1);
+        }
+    }
+    size_t read(char *b, size_t nb, int timeoutms) override { return uart_read_bytes(UART_NUM_0, b, nb, timeoutms/portTICK_PERIOD_MS); }
+    void sendBuf() override { uart_write_bytes(UART_NUM_0, outBuf, o-outBuf); o= outBuf; } // 100ms should be enough to send a lot of data...
+} JoystickSerial;
+#endif
+
 static uint32_t inline getStartTime() { return 0; }
 #endif
 
@@ -267,7 +309,7 @@ static uint32_t inline getStartTime() { return 0; }
 
 
 #ifdef _MSC_VER // Windows only
-/*
+#if 0 // alpaca
 #include "Alpaca.h"
 class CMyTelescope : public CTelescope { public: CMyTelescope(int id): CTelescope(id, "EQ Control", "1.0", "EQ Control", "EQ Control") { doReinit(); }
 protected:
@@ -326,7 +368,7 @@ protected:
 
     void doReinit() override 
     { 
-        motor1.init(-mount.raAmplitude/2, mount.raAmplitude/2, 0.0, uint32_t(mount.ra.maxPos*mount.raAmplitude/360.0), mount.ra.maxSpd, mount.ra.maxSpd*1000/mount.ra.msToSpd, mount.ra.invert, stepPinRa, adrRa, 31);
+        motor1.init(-mount.raAmplitude/2.0, mount.raAmplitude/2.0, 0.0, uint32_t(mount.ra.maxPos*mount.raAmplitude/360.0), mount.ra.maxSpd, mount.ra.maxSpd*1000/mount.ra.msToSpd, mount.ra.invert, stepPinRa, adrRa, 31);
         motor2.init(-180.0, 180.0, 0.0, mount.dec.maxPos, mount.dec.maxSpd, mount.dec.maxSpd*1000/mount.dec.msToSpd, mount.dec.invert, stepPinDec, adrDec, 31);
         int TODO; // backlash?
         // CSavedData::savedData.raBacklash= mount.ra.Backlash;
@@ -344,14 +386,28 @@ class CMyFocuser : public CFocuser
     TAlpacaErr put_move(int32_t position) override { motorFocus.goTo(position); return ALPACA_OK; };
     void reinitMotor() override { motorFocus.init(0, maxSteps, maxSteps/2.0, maxSteps, maxSpeed, maxSpeed*1000/msToMaxSpeed, motorDirection, stepPinFoc, adrFoc, 4); }
 };
+
+class CMyFilterWheel : public CFilterWheel { public: 
+    CMyFilterWheel(int id): CFilterWheel(id, "Wheel Driver", "1", "Alpaca Wheel", "Wheel") { }
+      int position= 0;
+    int get_position() override { return position; } // put code here that will return the current wheel position;
+    TAlpacaErr put_position(int32_t position) override { this->position= position; return ALPACA_OK; } // put code here that will change the wheel position; }
+
+    // Filter names and the like come from 2 json text files which are not checked at all by the system...
+    // If you purely use the code provided, it will handle it for you completely...
+    // however, if you need to connect with some other code somewhere else, you will need to override this and
+    // recreate these 2 strings on the fly...
+    char const *get_focusoffsets() override { return focusoffsets; }; // returns a json formated array of integer values... "[1, 2, 3]" for example
+    char const *get_names() override { return names; };  // returns a json formated array of string values... "["S", "H", "O"]" for example
+};
+
 static void Alpaca()
 {
   CAlpaca *alpaca= new CAlpaca("CdBTelescopeServer", "CdB", "Alpaca CdB eq telescope", "Ardeche"); // done here as it initializes the storage and provides access facilities for CSavedData::savedData.load()
-  alpaca->addDevice(new CMyTelescope(0));
-  alpaca->addDevice(new CMyFocuser(0));
+  alpaca->addDevice(new CMyFilterWheel(0));
   alpaca->start(80);
 }
-*/
+#endif
 
 void HWLoop(void*) 
 { 
@@ -494,8 +550,12 @@ void controlTask(void*)
 void initSystem()
 {
     savedData.load();
+    //Alpaca();
     scope.init(getStartTime(), savedData.Latitude/36000.0, savedData.Longitude/36000.0, savedData.Altitude, savedData.raAmplitude); // init scope!
     xTaskCreate(HWLoop, "HWLoop", 4096, nullptr, 2, nullptr);
     xTaskCreate(controlTask, "controlTask", 4096, nullptr, 2, nullptr);
+    DoBNO();
+    AS5045B::begin();
 }
 
+uint32_t Milisecond() { return nowms(); } // For alpaca...

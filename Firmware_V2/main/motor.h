@@ -8,7 +8,6 @@
 //   stop to stop as fast as possible.
 // step must be called at maxStepsPerSecond Hertz to issue a HW step (typically in an IRQ)
 // quantize must be called at quantizationPerSecond Hertz to plan how often steps need to be taken (typically in a thread)
-//
 class CMotor { public:
 	static int const quantizationPerSecond= 100;
 	static int32_t const maxStepsPerSecond= 10000;
@@ -22,7 +21,14 @@ class CMotor { public:
 	}
 	void goTo(double real) { goTo(realToPos(real), maxSpd); }
 	void goAtSpeed(double speed) { goTo(speed>=0?maxPos:0, uint32_t(fabs(speed)/posToReal)); } // speed is in real unit per second...
-	void goToPos(uint32_t dst) { goTo(imin(dst, maxPos), maxSpd); } // used by park and the like
+	void goToPos(uint32_t dst) // used by steps park...
+	{ 
+		dst= imin(dst, maxPos);     // sanitize
+		int32_t spd= maxSpd;        // Assumes top speed...
+		int32_t dist= abs(pos-dst); // calculate distance to travel...
+		if (dist<maxStepsPerSecond) spd= maxStepsPerSecond; // if it takes less than 1s to get there, do not use top speed, but use maxStepsPerSecond to keep high precision...
+		goTo(dst, spd);             // goto...
+	}
 
 	void init(double minReal, double maxReal, double realPos, uint32_t maxPos, uint32_t maxSpd, uint32_t maxAcc, bool invertDir, uint32_t stepPin, uint8_t UARTAdr, uint8_t IHold)
 	{ 
@@ -41,7 +47,7 @@ class CMotor { public:
 		pos= dstPos= realToPos(real); 
 		requestedSpeed= currentSpeed= nextStep= stepInterval= 0;
 	}
-	bool isMoving() { return dstPos!=pos; }
+	bool isMoving() { return requestedSpeed!=0 || currentSpeed!=0; }
 	double stopDistanceReal() // return the distance to stop in real units at max deceleration
 	{
 		uint32_t dist= uint64_t(currentSpeed)*currentSpeed/maxAcc/2; // d=1/2at^2 t=v/a ->  d=1/2av^2/a^2 -> d=1/2v^2/a
@@ -58,6 +64,8 @@ class CMotor { public:
 		if (currentSpeed<0) if (pos<dist) dstPos= 0; else dstPos= pos-dist;
 		else if (pos+dist>=maxPos) dstPos= maxPos; else dstPos= pos+dist;
 	}
+	void onOff(bool on) { TOFF(on?3:0); }
+	bool isOff() { return (CHOPCONF[6]&15)==0; }
 private:
 	uint32_t pos, maxPos; double posToReal, minReal;
 	uint32_t maxSpd; int32_t maxAcc; // in steps/s ans steps²/s
@@ -68,10 +76,6 @@ private:
 	{
 		// stop quantization for the setup here? move steps calculations somewhere else?
 		if (speed>maxSpd) speed= maxSpd;
-		if (speed>200)
-		{
-			int a= 0;
-		}
 		uint32_t steps= 0; while (requestedSpeed>maxStepsPerSecond<<steps) steps++; // find microstep multiplicator
 		dstPos= (dst+(1<<steps)/2) & (0xffffffff<<steps); // make sure that pos is a multiple of step size
 		requestedSpeed= speed;
@@ -95,7 +99,7 @@ public:
 	{
 		int32_t spd= atomic_exchange(currentSpeed, 0); // This acts as a guard for the step interrupt function
 		int32_t dist= dstPos-pos;
-		if (dist==0 && spd==0) return; // at destination and slow enough... do nothing
+		if (dist==0 && spd==0) { requestedSpeed=0; return; } // at destination and slow enough... do nothing
 		int32_t newSpeed; // will contain the updated speed that we need to go at...
 		if (spd==0) newSpeed= (dist>0) ? imin(requestedSpeed, quantizedMaxAcc) : -imin(requestedSpeed, quantizedMaxAcc); // starting acceleration
 		else if (dist!=0 && (dist^spd)>=0) // going in the right direction, accelerate unless we need to slow down to reach destination...
@@ -120,21 +124,18 @@ public:
 		// if new speed is different recalculate stuff...
 		if (newSpeed!=spd)
 		{
-			needToWait= false;
+			bool needToWait= shaft3((newSpeed>=0) ^ invertDir);  // there is a cache here so no send if not needed
 			if (abs(newSpeed)>abs(spd)) // if we are accelerating, then check microstepping based on desired speed
 			{
 				// use microstepping to reduce the number of steps per second to send...
 				// at 10khz steps, for an eq5 with 22million steps/turn, it would take 2000s for a full turn without this trick!
 				// here we can do a /256 for a max speed of 1 turn in 8s :-)
 				uint32_t steps= 0; while (requestedSpeed>maxStepsPerSecond<<steps) steps++; // find microstep multiplicator
-				microsteps3(steps); // there is a cache here so no send if not needed
+				needToWait|= microsteps3(steps); // there is a cache here so no send if not needed
 				stepSize= 1<<steps;
 				pos= (pos+stepSize/2) & (0xffffffff<<steps); // make sure that pos is a multiple of step size
 				// What is dstPos is > maxPos due to rounding?
 			}
-
-			shaft3((newSpeed>=0) ^ invertDir);  // there is a cache here so no send if not needed
-			sendPacket2Wait(); // wait if needed If waiting happends, this will take 10ms due to OS scheduling...
 
 			if (newSpeed!=0) // calculate interval....
 			{
@@ -143,6 +144,8 @@ public:
 				else if (interval<stepInterval) nextStep= nextStep-stepInterval+interval; // need to shrink step size, reprogram as previous programation might have been in a VERY long time...
 				stepInterval= interval;
 			} // else, we stop, on next move spd will be 0 and cause a reprogram of nextStep to now...
+
+			if (needToWait) sendPacketFlush(); // flush the RS232 pipe if needed. Can take 10ms :-(
 		}
 		currentSpeed= newSpeed; // "release" step
 	}
@@ -162,9 +165,9 @@ public:
 		}
 		else
 		{
+			if (pos<uint32_t(stepSize)) { currentSpeed= 0; return; } // hard stop on limit
 			pos-= stepSize;
 			if (abs(pos-dstPos)<stepSize && currentSpeed>=-maxAcc*4) currentSpeed= 0; // stop if arrived and not too brutal. else we continue and will return
-			if (pos==0) currentSpeed= 0;     // hard stop on limit
 		}
 	}
 #ifdef STATS // used on windos fopr debugging
@@ -223,29 +226,28 @@ private:
     void TOFF(uint8_t val) { CHOPCONF[6]= (CHOPCONF[6]&~15)|val; sendPacket(CHOPCONF, 8); }
     // change number of microsteps per steps. 0=256microsteps, 1:128, ..., 7:2, 8:1
 	void inline microsteps(int val) { CHOPCONF[3]= (CHOPCONF[3]&~15)|val; sendPacket(CHOPCONF, 8); }
-	void inline microsteps2(int val) { if ((CHOPCONF[3]&15)!=val) microsteps(val); } // only send if needd
 	// change shaft direction 0 or 1
 	void inline shaft(bool dir) { GCONF[6]= (GCONF[6]&~8)|(dir?8:0); sendPacket(GCONF, 8); }
-	void inline shaft2(bool dir) { if ((GCONF[6]&8)!=(dir?8:0)) shaft(dir); } // only send if needd
 
-	// These are version that will allow to do a "wait" only once at the end. This is usefull as the "wait" typically will take 10ms as this is the OS quantization speed.
-	bool needToWait= false;
-	void inline microsteps3(int val) { if ((CHOPCONF[3]&15)==val) return; CHOPCONF[3]= (CHOPCONF[3]&~15)|val; sendPacket2(CHOPCONF); } // only send if needd
-	void inline shaft3(bool dir) { if ((GCONF[6]&8)==(dir?8:0)) return; GCONF[6]= (GCONF[6]&~8)|(dir?8:0); sendPacket2(GCONF); } // only send if needd
-	void sendPacket2(uint8_t *s)
+	// These also change microsters and shaft, but only if there is a change compared with last time.
+	// they return a bool saying if a change has occured or not...
+	// This bool can then be used to call sendPacketFlush to wait for the data to be sent before doing anything else (which will take one tick, 10ms)
+	bool microsteps3(int val) { if ((CHOPCONF[3]&15)==val) return false; CHOPCONF[3]= (CHOPCONF[3]&~15)|val; return sendPacket2(CHOPCONF); } // only send if needd
+	bool shaft3(bool dir) { if ((GCONF[6]&8)==(dir?8:0)) return false; GCONF[6]= (GCONF[6]&~8)|(dir?8:0); return sendPacket2(GCONF); } // only send if needd
+	bool sendPacket2(uint8_t *s)
 	{
 		s[7]= swuart_calcCRC(s, 7);
-		needToWait= true;
 #ifdef ESP_PLATFORM
 		uart_write_bytes(UART_NUM_1, s, 8);
 #else
-		trace("MotorUart-> (%x:%d): %02x %02x %02x %02x\r\n", s[2], s[1], s[3], s[4], s[5], s[6]); // print out on PC
+		//trace("MotorUart-> (%x:%d): %02x %02x %02x %02x\r\n", s[2], s[1], s[3], s[4], s[5], s[6]); // print out on PC
 #endif
+		return true;
 	}
-	void sendPacket2Wait()
+	void sendPacketFlush()
 	{
 #ifdef ESP_PLATFORM
-		if (needToWait) uart_wait_tx_done(UART_NUM_1, 1); // flush... This ensures that no steps are sent with the wrong configuration...
+		uart_wait_tx_done(UART_NUM_1, 1); // flush... This ensures that no steps are sent with the wrong configuration...
 #endif
 	}
 };

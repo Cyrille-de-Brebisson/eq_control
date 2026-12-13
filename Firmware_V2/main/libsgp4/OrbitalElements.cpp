@@ -16,7 +16,6 @@
 
 #include "OrbitalElements.h"
 
-#include "SatelliteException.h"
 #include "Tle.h"
 
 #include <cmath>

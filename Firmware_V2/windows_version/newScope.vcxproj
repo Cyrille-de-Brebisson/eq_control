@@ -145,6 +145,7 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="..\main\Alpaca.h" />
     <ClInclude Include="..\main\asteroids.h" />
     <ClInclude Include="..\main\catalogs.h" />
     <ClInclude Include="..\main\hal.h" />
@@ -180,7 +181,9 @@
     <Image Include="small.ico" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\main\Alpaca.cpp" />
     <ClCompile Include="..\main\asteroids.cpp" />
+    <ClCompile Include="..\main\bno.cpp" />
     <ClCompile Include="..\main\libsgp4\CsvTleLoader.cpp" />
     <ClCompile Include="..\main\libsgp4\Eci.cpp" />
     <ClCompile Include="..\main\libsgp4\Observer.cpp" />

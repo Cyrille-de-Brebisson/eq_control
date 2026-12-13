@@ -11,10 +11,18 @@ class CScope { public:
 	void init(uint32_t SecSince2026, double latitude, double longitude, double altitude, double mountAmplitude);
 	void setJulianSecSince2026(uint32_t sec);
 	// Parking features
-		double parkMotor1=0.0, parkMotor2=0.0;   // park position of motors
-		bool parked=false, parking=false;       // the scope is parked (not moving anymore) or parking (going to the parking position)
-	void park() { setSideralRate(0); guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0); raTrackRate=0.0, decTrackRate= 0.0; satelite= false; asteroid= false; slewing= true, parking= true; flipping= false; }
-	void unpark() { satelite= false; asteroid= false; slewing= false; flipping= false; parked= parking= false; guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0); raTrackRate=0.0, decTrackRate= 0.0; setSideralRate(0); setTracking(true); }
+		double parkMotor1=0.0, parkMotor2=0.0;               // park position of motors
+		double parkMotorTarget1=0.0, parkMotorTarget2=0.0;   // However, when parking is requested, we copy these positions here in order to allow the same code to be used to control motor by positions
+		uint32_t parkMotorTarget1i=0, parkMotorTarget2i=0;   // This is the same, but using absolut steps for parking position...
+		bool parked=false;       // the scope is parked (not moving anymore)
+		int _parking=0;           // 0: not parking, 1: parking to parkMotorTarget1. 2: parking to parkMotorTarget1i (integer)
+	void park(double m1, double m2) { setSideralRate(0); guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0); raTrackRate=0.0, decTrackRate= 0.0; parkMotorTarget1= m1; parkMotorTarget2= m2; satelite= false; asteroid= false; slewing= true; _parking= 1; flipping= false; }
+	void park(int32_t m1, int32_t m2) { setSideralRate(0); guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0); raTrackRate=0.0, decTrackRate= 0.0; parkMotorTarget1i= m1; parkMotorTarget2i= m2; satelite= false; asteroid= false; slewing= true; _parking= 2; flipping= false; }
+	    bool motorOff= false;
+		bool _turnOffAtPark= false;
+	void turnOff(bool off); // turn motors off or on (if parking, then will do it once parked!)
+	void park() { park(parkMotor1, parkMotor2); }
+	void unpark() { turnOff(false); satelite= false; asteroid= false; slewing= false; flipping= false; parked= false; _parking= 0; guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0); raTrackRate=0.0, decTrackRate= 0.0; setSideralRate(0); setTracking(true); }
 	void setpark() { motor1angle= motor1angle, motor2angle= motor2angle; }
 	// Here we have the main telescope "state"
 	double motor1angle=0.0, motor2angle=0.0;
@@ -27,7 +35,7 @@ class CScope { public:
 	bool flipping= false;
 	bool technicalFlip= false; // put in a volatile way by external forces to tell the scope to "assume" that it has changed direction...
 	bool scopeEast= false;
-	double minRaAngle=-105, maxRaAngle= 105; // min and max ra angles in deg for the RA motor. Will be initialized from east/westRaAmplitude
+	double minRaAngle=-100, maxRaAngle= 100; // min and max ra angles in deg for the RA motor. Will be initialized from east/westRaAmplitude
 	bool getSlewing() { return slewing || flipping || raMoveRate!=0.0 || decMoveRate!=0.0; }
 
 	double raMotorDegToRa(double motorDeg) { return fmod(motorDeg/15.0+lst+(scopeEast?6:-6)+24.0, 24.0); }
@@ -41,14 +49,14 @@ class CScope { public:
 		uint64_t stopGuideRaAt=0, stopGuideDecAt=0;
 	bool guideRa(double speed, int durationMs)
 	{
-		if (parked || parking || durationMs<0) return false;
+		if (parked || _parking!=0 || durationMs<0) return false;
 		if (durationMs==0) speed= 0.0;
 		raGuideRate=speed*15.0; stopGuideRaAt=nowus()+durationMs*1000;
 		return true;
 	}
 	bool guideDec(double speed, int durationMs)
 	{
-		if (parked || parking || durationMs<0) return false;
+		if (parked || _parking!=0 || durationMs<0) return false;
 		if (durationMs==0) speed= 0.0;
 		decGuideRate= speed; stopGuideDecAt= nowus()+durationMs*1000;
 		return true;
@@ -57,10 +65,10 @@ class CScope { public:
 
 	// joystick axes movements...
 	double raMoveRate=0.0, decMoveRate=0.0; // rates in units/s
-	bool moveRa(double speed) { if (parked || parking || slewing || flipping) return false; raMoveRate= speed/15.0; return true; } // input in deg/s
+	bool moveRa(double speed) { if (parked || _parking!=0 || slewing || flipping) return false; raMoveRate= speed/15.0; return true; } // input in deg/s
 	bool moveDec(double speed) 
 	{ 
-		if (parked || parking || slewing || flipping) return false;
+		if (parked || _parking!=0 || slewing || flipping) return false;
 		if (speed<=0 || decActual<89.9) { decMoveRate= speed; return true; } // flip when at top and direction is down...
 		technicalFlip= true; // tell the servicing loop to change the side of pier. Assumes possible!
 		decMoveRate= -speed; // then go down...
@@ -77,15 +85,15 @@ class CScope { public:
 	// ascom differential sideral tracking on axes
 	double raTrackRate=0.0, decTrackRate= 0.0; // in units/s
 	int TODO; // verify units to check if there is not a factor to change or a direction...
-	bool trackRa(double speed) { if (parked || parking) return false; raTrackRate= speed*15.0; return true; }
-	bool trackDec(double speed) { if (parked || parking) return false; decTrackRate= speed; return true; }
+	bool trackRa(double speed) { if (parked || _parking!=0) return false; raTrackRate= speed*15.0; return true; }
+	bool trackDec(double speed) { if (parked || _parking!=0) return false; decTrackRate= speed; return true; }
 
 	// This is about slew and sync...
 	int destinationsideofpier(double ra, bool visual=false); // 0:east 1:west
 	double altitudeOf(double ra, double dec); // return the altitude (in alt/az reference) of these coordinates
 	bool flip();
 	    bool _slew= false; double _slewRa, _slewDec; bool _slewVisual;
-	bool slew(double ra, double dec, bool visual=false) { if (parked || parking) return false; _slewRa= ra; _slewDec= dec; _slewVisual= visual; _slew= true; return true; }
+	bool slew(double ra, double dec, bool visual=false) { if (parked || _parking!=0) return false; _slewRa= ra; _slewDec= dec; _slewVisual= visual; _slew= true; return true; }
 	    bool _abortslew= false; 
 	void abortslew() { _abortslew= true; }
 		bool _synctocoordinates= false; double _syncRa, _syncDec;
@@ -125,3 +133,5 @@ class CScope { public:
 	}
 #endif
 };
+void raDecToAltAz(double ra, double dec, double lst, double lat, double &alt, double &az) ;
+void altAzToRaDec(double alt, double az, double lat_rad, double lst, double &ra, double &dec);

@@ -17,8 +17,6 @@
 #include "Observer.h"
 
 #include "CoordTopocentric.h"
-#include "SatelliteException.h"
-
 #include <cmath>
 
 namespace libsgp4
@@ -29,6 +27,7 @@ namespace libsgp4
  */
 CoordTopocentric Observer::GetLookAngle(const Eci& eci)
 {
+    error = nullptr;
     /*
      * update the observers Eci to match the time of the Eci passed in
      * if necessary
@@ -41,7 +40,8 @@ CoordTopocentric Observer::GetLookAngle(const Eci& eci)
     Vector rangeRate = eci.Velocity() - mEci.Velocity();
     Vector range = eci.Position() - mEci.Position();
 
-    if (!std::isfinite(range.x) || !std::isfinite(range.y) || !std::isfinite(range.z))
+    if (!std::isfinite(range.x) || !std::isfinite(range.y) || !std::isfinite(range.z) ||
+        !std::isfinite(rangeRate.x) || !std::isfinite(rangeRate.y) || !std::isfinite(rangeRate.z))
     {
         error= "Error: (range not finite)"; return CoordTopocentric();
     }
@@ -66,12 +66,7 @@ CoordTopocentric Observer::GetLookAngle(const Eci& eci)
     double topS = sinLat * cosTheta * range.x + sinLat * sinTheta * range.y - cosLat * range.z;
     double topE = -sinTheta * range.x + cosTheta * range.y;
     double topZ = cosLat * cosTheta * range.x + cosLat * sinTheta * range.y + sinLat * range.z;
-    double az = atan(-topE / topS);
-
-    if (topS > 0.0)
-    {
-        az += kPI;
-    }
+    double az = atan2(-topE, topS);
 
     if (az < 0.0)
     {
@@ -80,6 +75,12 @@ CoordTopocentric Observer::GetLookAngle(const Eci& eci)
 
     double el = asin(Util::Clamp(topZ / range.w, -1.0, 1.0));
     double rate = range.Dot(rangeRate) / range.w;
+
+    if (!std::isfinite(az) || !std::isfinite(el) || !std::isfinite(rate))
+    {
+        error = "Error: (look angle not finite)";
+        return CoordTopocentric();
+    }
 
     /*
      * azimuth in radians

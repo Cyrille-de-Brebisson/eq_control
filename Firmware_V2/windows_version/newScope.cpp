@@ -61,11 +61,186 @@ HWND hTrkM2 = nullptr;
 HWND hLblLat = nullptr;
 HWND hLblM1 = nullptr;
 HWND hLblM2 = nullptr;
+HWND statsWnd= nullptr;
 
 // GDI+ token
 ULONG_PTR g_gdiplusToken = 0;
 
 void DrawStats();
+
+#define PI_F 3.14159265358979323846f
+
+// Simple 3D vector with rotations
+struct Vec { double x=0.0f, y=0.0f, z=0.0f;
+Vec(double x=0.0f, double y=0.0f, double z=0.0f): x(x), y(y), z(z) {}
+double sqlength() const { return x*x+y*y+z*z; } // square of length
+double length() const { return sqrt(x*x+y*y+z*z); }
+Vec &normalize() { double l= length(); if (l<1e-6) return *this; x/= l, y/= l, z/= l; return *this; } // Actually normalizes this! and returns it if needed
+Vec operator-(Vec const &v) const { return Vec(x-v.x, y-v.y, z-v.z); }
+Vec operator-() const { return Vec(-x, -y, -z); }
+Vec operator+(Vec const &v) const { return Vec(x+v.x, y+v.y, z+v.z); }
+Vec operator*(double s) const { return Vec(x*s, y*s, z*s); }
+Vec operator*(Vec const &b) const { return Vec(y*b.z-z*b.y, z*b.x-x*b.z, x*b.y-y*b.x); };
+static double dot(Vec const &a, Vec const &b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
+//Vec rotx(double a) const { return Vec(x, y*cos(a)-z*sin(a), y*sin(a)+z*cos(a)); }; do not use without verifying sign conventions!
+//Vec roty(double a) const { return Vec(x*cos(a)+z*sin(a), y, -x*sin(a)+z*cos(a)); }; do not use without verifying sign conventions!
+Vec rotz(double a) const { return Vec(x*cos(a)+y*sin(a), x*sin(a)-y*cos(a), z); }; // This one also seems to have a sign issue, but the whole system is build on this error as this is only used for the latitude adgusment. so do not change
+Vec rot(double a, Vec vrot) const  // return this rotated by a rad around vector vrot
+{
+    vrot.normalize();
+    // v= v*cos(a) + (vrot*v)*sin(a) + vrot*(vrot.v)*(1-cos(a)) 
+    return *this*cos(a) + (vrot* *this)*sin(a) + vrot*dot(vrot, *this)*(1-cos(a));
+};
+};
+
+struct TCal { double lat, cx, cy, cz;
+// Helper: Apply all rotations to a gravity vector and return predicted sensor reading
+Vec predictSensorReading(double m1, double m2) const
+{
+    // We build a basis (3 vectors) and apply the various rotation in turn
+    // We build a basis and not a single vector to record the axial rotation of the system..
+    // Here, Y is vertical, X is to the "right" and Z is depth....
+
+    // first rotation is latitude
+    Vec A1 = Vec(1,0,0).rotz(lat).normalize();
+    Vec A2 = Vec(0,1,0).rotz(lat).normalize();
+    Vec A3 = Vec(0,0,1).rotz(lat).normalize();
+
+    // 2nd rotation is ortogonal to A1 axis and by angle m1, hence the - and A1/A2 swap
+    Vec B1= (-A2).rot(m1, A1).normalize(); // A1 is now my new gravity vector
+    Vec B2= A1.rot(m1, A1).normalize();
+    Vec B3= A3.rot(m1, A1).normalize();
+
+    // And we finish with the dec rotation. Same as above...
+    Vec C1= (-B2).rot(m2, B1).normalize();
+    Vec C2= B1.rot(m2, B1).normalize();
+    Vec C3= B3.rot(m2, B1).normalize();
+
+    // // Now apply the mounting errors...
+    // Rotate C2 and C3 around local X axis (C1) by cx
+    C2 = C2.rot(cx, C1); C3 = C3.rot(cx, C1);
+    // Rotate C1 and C3 around local Y axis (C2) by cy
+    C1 = C1.rot(cy, C2); C3 = C3.rot(cy, C2).normalize();
+    // // Rotate C1 and C2 around local Z axis (C3) by cz
+    C1 = C1.rot(cz, C3).normalize(); C2 = C2.rot(cz, C3).normalize();
+
+    //return Vec(-C1.y, C2.y, -C3.y);
+    Vec r= Vec(-C1.y, C2.y, -C3.y)-Vec(0.043606, 0.000428, 0.121090);
+    return Vec(-fabs(r.x), -fabs(r.y), -fabs(r.z));
+}
+};
+
+void draw3DHeights(HWND h, bool drawx, bool drawy, bool drawz, TCal const &cal)
+{
+    // draw 3 height maps on the windows desingated by the h handle
+    // using the result of cal.predictSensorReading with m1 from scope.minRaAnge to scope.maxRaAngle
+    // and m2 -180 to 180 (need to be trasnformed to radians). Each needs to use it's own color
+    // Use g_camYaw, g_camPitch and g_camScale for the viewing angle.
+    // allows skipping drawing of one or more data depending on the drawx, y and z boolean.
+
+    if (!h || (!drawx && !drawy && !drawz)) return;
+
+    RECT rc;
+    GetClientRect(h, &rc);
+    const int width = rc.right - rc.left;
+    const int height = rc.bottom - rc.top;
+    if (width < 40 || height < 40) return;
+
+    using namespace Gdiplus;
+    Bitmap bitmap(width, height, PixelFormat32bppARGB);
+    Graphics graphics(&bitmap);
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    graphics.Clear(Color::White);
+
+    struct Vertex { double x, y, z; };
+    struct Face { Vertex vertices[4]; double depth; Color fill; Color edge; };
+
+    const double pi = 3.14159265358979323846;
+    const double m1Min = scope.minRaAngle * pi / 180.0;
+    const double m1Max = scope.maxRaAngle * pi / 180.0;
+    const int m1Samples = 48;
+    const int m2Samples = 72;
+    const double yaw = g_camYaw.load() * pi / 180.0;
+    const double pitch = g_camPitch.load() * pi / 180.0;
+    const double cosYaw = cos(yaw), sinYaw = sin(yaw);
+    const double cosPitch = cos(pitch), sinPitch = sin(pitch);
+    const double viewScale = std::min(width, height) * 0.40 * g_camScale.load();
+
+    auto project = [&](Vertex point) -> PointF
+        {
+            const double rotatedX = point.x * cosYaw + point.z * sinYaw;
+            const double rotatedZ = -point.x * sinYaw + point.z * cosYaw;
+            const double rotatedY = point.y * cosPitch - rotatedZ * sinPitch;
+            return PointF((REAL)(width * 0.5 + rotatedX * viewScale), (REAL)(height * 0.5 - rotatedY * viewScale));
+        };
+
+    std::vector<Face> faces;
+    const Color colors[3] = { Color(150, 220, 60, 60), Color(150, 60, 180, 80), Color(150, 60, 100, 220) };
+    const Color edges[3] = { Color(180, 150, 40, 40), Color(180, 40, 120, 50), Color(180, 40, 70, 160) };
+    const bool enabled[3] = { drawx, drawy, drawz };
+
+    for (int component = 0; component < 3; ++component)
+    {
+        if (!enabled[component]) continue;
+
+        for (int i = 0; i < m1Samples; ++i)
+        {
+            const double m1a = m1Min + (m1Max - m1Min) * i / m1Samples;
+            const double m1b = m1Min + (m1Max - m1Min) * (i + 1) / m1Samples;
+            for (int j = 0; j < m2Samples; ++j)
+            {
+                const double m2a = -pi + 2.0 * pi * j / m2Samples;
+                const double m2b = -pi + 2.0 * pi * (j + 1) / m2Samples;
+                const Vec values[4] = { cal.predictSensorReading(m1a, m2a), cal.predictSensorReading(m1b, m2a), cal.predictSensorReading(m1b, m2b), cal.predictSensorReading(m1a, m2b) };
+                Face face{};
+                const double x[4] = { -0.5 + (double)i / m1Samples, -0.5 + (double)(i + 1) / m1Samples, -0.5 + (double)(i + 1) / m1Samples, -0.5 + (double)i / m1Samples };
+                const double z[4] = { -0.5 + (double)j / m2Samples, -0.5 + (double)j / m2Samples, -0.5 + (double)(j + 1) / m2Samples, -0.5 + (double)(j + 1) / m2Samples };
+                face.depth = 0.0;
+                for (int vertex = 0; vertex < 4; ++vertex)
+                {
+                    const double value = component == 0 ? values[vertex].x : component == 1 ? values[vertex].y : values[vertex].z;
+                    face.vertices[vertex] = { x[vertex], value * 0.45, z[vertex] };
+                    face.depth += face.vertices[vertex].z;
+                }
+                face.depth /= 4.0;
+                face.fill = colors[component];
+                face.edge = edges[component];
+                faces.push_back(face);
+            }
+        }
+    }
+
+    std::sort(faces.begin(), faces.end(), [&](const Face &left, const Face &right)
+        {
+            auto depth = [&](const Face &face)
+                {
+                    double result = 0.0;
+                    for (const Vertex &vertex : face.vertices) result += -vertex.x * sinYaw + vertex.z * cosYaw;
+                    return result / 4.0;
+                };
+            return depth(left) < depth(right);
+        });
+
+    for (const Face &face : faces)
+    {
+        PointF points[4] = { project(face.vertices[0]), project(face.vertices[1]), project(face.vertices[2]), project(face.vertices[3]) };
+        SolidBrush brush(face.fill);
+        Pen pen(face.edge, 0.5f);
+        graphics.FillPolygon(&brush, points, 4);
+        graphics.DrawPolygon(&pen, points, 4);
+    }
+
+    HBITMAP bitmapHandle = NULL;
+    bitmap.GetHBITMAP(Color::White, &bitmapHandle);
+    if (bitmapHandle)
+    {
+        HBITMAP old = (HBITMAP)SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bitmapHandle);
+        if (old) DeleteObject(old);
+    }
+}
+
+
+void ²ats();
 void DrawScreen()
 {
     RECT rc;
@@ -120,9 +295,10 @@ void UpdateLabels(HWND hWnd)
     swprintf_s(buf, L"M1: %0.2f\u00B0", scope.motor1angle); SetWindowTextW(hLblM1, buf);
     swprintf_s(buf, L"M2: %0.2f\u00B0", scope.motor2angle); SetWindowTextW(hLblM2, buf);
     SendMessageW(hTrkLat, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.latitude + 90.0));
-    SendMessageW(hTrkM1, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.motor1angle + 90.0));
+    SendMessageW(hTrkM1, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.motor1angle + (scope.maxRaAngle-scope.minRaAngle)/2));
     SendMessageW(hTrkM2, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.motor2angle + 180.0));
     DrawStats();
+    // TCal c{scope.latitude*PI_F/180, 0, 0, 0}; draw3DHeights(statsWnd, true, true, true, c);
 }
 
 TStat m2pos{"m2pos", "stp"}, m2dstPos{"m2dst", "stp"}, m2maxSpd{"m2maxSpd", "stp/s"}, m2requestedSpeed{"m2requestedSpeed", "stp/s"}, m2currentSpeed{"m2currentSpeed", "stp/s"};
@@ -167,6 +343,7 @@ void DrawTelescopeGeometry(double angle1_deg, double angle2_deg, double angle3_d
     auto vrotx= [&](V3 v, float a) { return vnorm(V3{v.x, v.y*cosf(a)+v.z*sinf(a), v.y*sinf(a)-v.z*cosf(a)}); };
     auto vroty= [&](V3 v, float a) { return vnorm(V3{v.x*cosf(a)+v.z*sinf(a), v.y, v.x*sinf(a)-v.z*cosf(a)}); };
     auto vrotz= [&](V3 v, float a) { return vnorm(V3{v.x*cosf(a)+v.y*sinf(a), v.x*sinf(a)-v.y*cosf(a), v.z}); };
+
     auto vrot= [&](V3 v, float a, V3 vrot) {
         vrot= vnorm(vrot);
         // v= v*cos(a) + (vrot*v)*sin(a) + vrot*(vrot.v)*(1-cos(a)) 
@@ -522,8 +699,7 @@ void exportData()
 #include <map>
 #include <limits>
 
-HWND statsWnd= nullptr;
-bool stopStats= false;
+bool stopStats= true;
 
 void DrawStats()
 {
@@ -710,6 +886,8 @@ void DrawStats()
 #define IDC_BTN_CLICK1 2001
 #define IDC_BTN_CLICK2 2002
 #define IDC_BTN_CLICK3 2003
+#define IDC_BTN_CLICK4 2004
+#define IDC_BTN_CLICK5 2005
 
 // Buttons
 HWND hBtnClick1 = nullptr;
@@ -822,15 +1000,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         g_gdiplusToken = 0;
     }
 
+    initSystem();
+
     // Perform application initialization:
     if (!InitInstance (hInstance, nCmdShow))
     {
         return FALSE;
     }
 
-    initSystem();
-    // scope.init(libsgp4::DateTime::Now().ToJulian()); // init scope!
-    // CreateThread(nullptr, 0, HWTask, nullptr, 0, nullptr); 
 
     HACCEL hAccelTable = LoadAccelerators(hInstance, MAKEINTRESOURCE(IDC_NEWSCOPE));
 
@@ -954,6 +1131,9 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
    hBtnClick1 = CreateWindowW(L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 100, y+180+25+340-30, 100, 30, hWnd, (HMENU)IDC_BTN_CLICK2, hInstance, nullptr);
    hBtnClick1 = CreateWindowW(L"BUTTON", L"Export", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 200, y+180+25+340-30, 100, 30, hWnd, (HMENU)IDC_BTN_CLICK3, hInstance, nullptr);
 
+   CreateWindowW(L"BUTTON", L"BNOCalib", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, y+180+40, 100, 30, hWnd, (HMENU)IDC_BTN_CLICK4, hInstance, nullptr);
+   CreateWindowW(L"BUTTON", L"Home", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 110, y+180+40, 100, 30, hWnd, (HMENU)IDC_BTN_CLICK5, hInstance, nullptr);
+
    // Create scope controls: latitude and motor angles
    // Latitude: -90..90 -> 0..180
    hTrkLat = CreateWindowExW(0, TRACKBAR_CLASS, NULL, WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS, 0, y+=25, 150, 30, hWnd, (HMENU)3011, hInstance, NULL);
@@ -963,8 +1143,8 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 
    // Motor1 angle: -360..360 -> 0..720
    hTrkM1 = CreateWindowExW(0, TRACKBAR_CLASS, NULL, WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS, 0, y+=30, 150, 30, hWnd, (HMENU)3012, hInstance, NULL);
-   SendMessageW(hTrkM1, TBM_SETRANGE, TRUE, MAKELONG(0, 180));
-   SendMessageW(hTrkM1, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.motor1angle + 90.0));
+   SendMessageW(hTrkM1, TBM_SETRANGE, TRUE, MAKELONG(0, scope.maxRaAngle-scope.minRaAngle));
+   SendMessageW(hTrkM1, TBM_SETPOS, TRUE, (LPARAM)(int)(scope.motor1angle + (scope.maxRaAngle-scope.minRaAngle)/2));
    hLblM1 = CreateWindowW(L"STATIC", L"M1", WS_CHILD | WS_VISIBLE, 160, y, 100, 20, hWnd, NULL, hInstance, NULL);
 
    // Motor2 angle: -360..360 -> 0..720
@@ -1051,7 +1231,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             } else if ((HWND)lParam == hTrkM1)
             {
                 int pos = (int)SendMessageW(hTrkM1, TBM_GETPOS, 0, 0);
-                double scale = (double)pos - 90;
+                double scale = (double)pos - (scope.maxRaAngle-scope.minRaAngle)/2;
                 HWSet(0, scale); scope.syncToMotors();
                 wchar_t buf[64]; swprintf_s(buf, L"M1: %0.3f\u00B0", scope.motor1angle); SetWindowTextW(hLblM1, buf);
             } else if ((HWND)lParam == hTrkM2)
@@ -1085,6 +1265,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 // Click button 3 (stat data export)
                 exportData();
                 break;
+            case IDC_BTN_CLICK4: execBNO('0', 8, 0); break; // BNO Calib
+            case IDC_BTN_CLICK5: execBNO('2', 8, 0); break; // BNO homeing
             case IDM_ABOUT:
                 DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
                 break;
@@ -1157,24 +1339,12 @@ int tstsgp4()
 
     for (int i = 0; i < 10; ++i)
     {
-        try
-        {
             libsgp4::DateTime dt = tle.Epoch().AddMinutes(i * 10);
             libsgp4::Eci eci = sgp4.FindPosition(dt);
             libsgp4::CoordTopocentric topo = obs.GetLookAngle(eci);
             libsgp4::CoordGeodetic geo = eci.ToGeodetic();
 
             std::cout << dt << " " << topo << " " << geo << std::endl;
-        }
-        catch (libsgp4::SatelliteException& e)
-        {
-            std::cerr << "Satellite error: " << e.what() << std::endl;
-        }
-        catch (libsgp4::DecayedException& e)
-        {
-            std::cerr << "Satellite decayed: " << e.what() << std::endl;
-            std::cerr << "Position: " << e.Position() << std::endl;
-        }
     }
 
     return 0;
@@ -1210,7 +1380,6 @@ uint32_t nowms()
     LARGE_INTEGER cnt; QueryPerformanceCounter(&cnt);
     return (uint32_t)((cnt.QuadPart*1000)/timeFrequency);
 }
-uint32_t Milisecond() { return nowms(); }
 uint64_t nowus()
 {
     LARGE_INTEGER cnt; QueryPerformanceCounter(&cnt);

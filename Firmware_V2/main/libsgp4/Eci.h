@@ -29,6 +29,8 @@ namespace libsgp4
 class Eci
 {
 public:
+    Eci() = default;
+
     /**
      * @param[in] dt the date to be used for this position
      * @param[in] latitude the latitude in degrees

@@ -33,7 +33,7 @@ namespace libsgp4
  *
  * @param filename Path to the CSV file
  * @returns Vector of Tle objects
- * @throws TleException if a data line is malformed
+ * Malformed rows are returned as Tle objects with a non-null error field.
  */
 std::vector<Tle> LoadCsvTleFile(const std::string& filename);
 

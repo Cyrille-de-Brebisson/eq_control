@@ -16,8 +16,6 @@
 
 #include "SGP4.h"
 
-#include "DecayedException.h"
-#include "SatelliteException.h"
 #include "Util.h"
 #include "Vector.h"
 
@@ -29,6 +27,12 @@ namespace libsgp4
 
 void SGP4::SetTle(const Tle& tle)
 {
+    error = nullptr;
+    if (tle.error != nullptr)
+    {
+        error = tle.error;
+        return;
+    }
     /*
      * extract and format tle data
      */
@@ -64,6 +68,12 @@ void SGP4::SetTle(const Tle& tle)
  */
 void SGP4::Initialise()
 {
+    error = mElements.error;
+    if (error != nullptr)
+    {
+        return;
+    }
+
     /*
      * reset all constants etc
      */
@@ -254,11 +264,11 @@ Eci SGP4::FindPosition(const DateTime& dt) const
 
 Eci SGP4::FindPosition(double tsince) const
 {
+    error = nullptr;
     if (!std::isfinite(tsince))
     {
-        tsince= 0.0;
-        int TODO; // handle error...
-        // throw SatelliteException("Error: (tsince not finite)");
+        error = "Error: (tsince not finite)";
+        return Eci();
     }
 
     if (mUseDeepSpace)
@@ -331,8 +341,7 @@ Eci SGP4::FindPositionSDP4(double tsince) const
                      inclination,
                      meanMotion);
 
-    int TODO; // handle error
-    // if (!(meanMotion > 0.0)) throw SatelliteException("Error: (xn <= 0.0 or not finite)");
+    if (!(meanMotion > 0.0)) { error = "Error: (xn <= 0.0 or not finite)"; return Eci(); }
 
     const double smaFactor = kXKE / meanMotion;
     semiMajorAxis = cbrt(smaFactor * smaFactor) * semiMajorAxisDrag * semiMajorAxisDrag;
@@ -360,9 +369,7 @@ Eci SGP4::FindPositionSDP4(double tsince) const
      */
     if (!(eccentricity > -0.001))
     {
-        int TODO; // handle herror, centricity = 1.0e-6; should not be valid here...
-        eccentricity = 1.0e-6;
-        //throw SatelliteException("Error: (e <= -0.001 or not finite)");
+        error = "Error: (e <= -0.001 or not finite)"; return Eci();
     }
     else if (eccentricity < 1.0e-6)
     {
@@ -535,7 +542,7 @@ Eci SGP4::FindPositionSGP4(double tsince) const
      */
     if (!(eccentricity > -0.001))
     {
-        int TODO; // throw SatelliteException("Error: (e <= -0.001 or not finite)");
+        error = "Error: (e <= -0.001 or not finite)"; return Eci();
     }
     else if (eccentricity < 1.0e-6)
     {
@@ -621,12 +628,12 @@ Eci SGP4::CalculateFinalPositionVelocity(const DateTime& dt,
                                          double sinSqInc,
                                          double sevenCosSqIncMinus1,
                                          double cosInclination0,
-                                         double sinInclination0)
+                                          double sinInclination0) const
 {
     if (!std::isfinite(eccentricity) || !std::isfinite(semiMajorAxis) || !std::isfinite(argPerigee) ||
         !std::isfinite(meanLongitude) || !std::isfinite(raan) || !std::isfinite(inclination))
     {
-        int TODO; // throw SatelliteException("Error: (element not finite)");
+        error = "Error: (element not finite)"; return Eci();
     }
 
     const double oneMinusEccSq = 1.0 - eccentricity * eccentricity;
@@ -645,7 +652,7 @@ Eci SGP4::CalculateFinalPositionVelocity(const DateTime& dt,
 
     if (!(eVectorSq < 1.0))
     {
-        int TODO; //throw SatelliteException("Error: (elsq >= 1.0 or not finite)");
+        error = "Error: (elsq >= 1.0 or not finite)"; return Eci();
     }
 
     /*
@@ -727,7 +734,7 @@ Eci SGP4::CalculateFinalPositionVelocity(const DateTime& dt,
 
     if (!(semiLatusRectum >= 0.0))
     {
-        int TODO; //throw SatelliteException("Error: (pl < 0.0 or not finite)");
+        error = "Error: (pl < 0.0 or not finite)"; return Eci();
     }
 
     const double radius = semiMajorAxis * (1.0 - eCosE);
@@ -796,9 +803,10 @@ Eci SGP4::CalculateFinalPositionVelocity(const DateTime& dt,
     {
         if (!std::isfinite(radiusPerturbed))
         {
-            int TODO; //throw SatelliteException("Error: (position radius not finite)");
+            error = "Error: (position radius not finite)"; return Eci();
         }
-        int TODO; //throw DecayedException(dt, position, velocity);
+        error = "Error: (satellite decayed)";
+        return Eci();
     }
 
     return Eci(dt, position, velocity);

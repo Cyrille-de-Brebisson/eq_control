@@ -52,7 +52,7 @@ void CScope::init(uint32_t SecSince2026, double latitude, double longitude, doub
 	scopeEast= false;
 	syncToMotors();
 	setSideralRate(0); setTracking(true); guideRa(0, 0), guideDec(0, 0), moveRa(0), moveDec(0);
-	satelite= false; asteroid= false; slewing= false, parking= false; flipping= false;
+	satelite= false; asteroid= false; slewing= false, _parking= 0; flipping= false;
 	raTrackRate=0.0, decTrackRate= 0.0;
 	lastus= nowus();
 }
@@ -64,16 +64,27 @@ void CScope::setJulianSecSince2026(uint32_t sec)
 	startLst= fmod(startDateTime.ToGreenwichSiderealTime0_24()+longitude/15.0, 24.0);
 	lst= fmod(startLst+nowus()/(86164090500.0/24), 24.0); while (lst>24.0) lst-= 24.0; // sideral hour calculation!
 }
+void CScope::turnOff(bool off) // turn motors off or on
+{
+	if (motorOff==off) return; // do nothing?
+	if (_parking!=0) _turnOffAtPark= true;
+	else {
+		motorOff= off;
+		motor1.onOff(!off);
+		motor2.onOff(!off);
+		motorFocus.onOff(!off);
+	}
+}
 bool CScope::setTracking(bool enabled)
 {
-	if (parked || parking) return false;
+	if (parked || _parking!=0) return false;
 	tracking= enabled;
 	return setSideralRate(sideralRateType);
 }
 bool CScope::setSideralRate(int type, bool enable)
 { 
 	if (type<0 || type>3) type= 0;
-	if (parked || parking) return false;
+	if (parked || _parking!=0) return false;
 	static double rates[] = { // This is a delta from sideral!!!!
 		0.0, // sideral 
 		24.0/2360591.0, // lunar
@@ -151,13 +162,13 @@ void CScope::HWLoop(uint64_t nowus)
 	lst= fmod(startLst+nowus/(86164090500.0/24), 24.0); while (lst>24.0) lst-= 24.0; // number of us in a sideral hour...
 	double tra, tdec; realMotorPosToTarget(motor1angle= motor1.posInReal(), motor2angle= motor2.posInReal(), tra, tdec);
 
-	if (_slew)
+	if (_slew) // order to slew to a given position. This handles asynchronous orders...
 	{
 		_slew= false;
-		if (!parked && !parking)
+		if (!parked && _parking==0)
 		{
 			desiredRa= incrementalRa= _slewRa, desiredDec= incrementalDec= _slewDec;
-			parking= slewing= flipping= false;
+			_parking=0; slewing= flipping= false;
 			raMoveRate=0.0, decMoveRate=0.0; 
 			raGuideRate=0.0, decGuideRate= 0.0; stopGuideRaAt=0, stopGuideDecAt=0;
 			flipping= ((destinationsideofpier(desiredRa, _slewVisual)==0) != scopeEast);
@@ -167,7 +178,7 @@ void CScope::HWLoop(uint64_t nowus)
 
 	if (_abortslew)  // Async abort slew
 	{ 
-		parking= slewing= flipping= false;
+		_parking=0; slewing= flipping= false;
 		_abortslew= false;
 		double t1= RaToRaMotorDeg(raActual, lst)+motor1.stopDistanceReal(); if (t1<minRaAngle) t1=minRaAngle; if (t1>maxRaAngle) t1=maxRaAngle; 
 		desiredRa= incrementalRa= raMotorDegToRa(t1); 
@@ -176,10 +187,10 @@ void CScope::HWLoop(uint64_t nowus)
 		raGuideRate=0.0, decGuideRate= 0.0; stopGuideRaAt=0, stopGuideDecAt=0;
 	}
 
-	if (_synctocoordinates)
+	if (_synctocoordinates) // async coordonates sync
 	{
 		_synctocoordinates= false;
-		if (!parked && !parking)
+		if (!parked && _parking==0)
 		{
 			double a1, a2; targetToRealMotorPos(RaToRaMotorDeg(_syncRa, lst), scopeEast ? _syncDec-90.0 : 0-(_syncDec-90.0), a1, a2);
 			motor1.setPos(a1); motor2.setPos(a2);
@@ -197,11 +208,33 @@ void CScope::HWLoop(uint64_t nowus)
 		raMoveRate=0.0, decMoveRate=0.0; 
 		raGuideRate=0.0, decGuideRate= 0.0; stopGuideRaAt=0, stopGuideDecAt=0;
 	}
-
-	raActual= raMotorDegToRa(tra); decActual= scopeEast ? tdec+90.0 : 90.0-tdec;
-	//ATLTRACE2("pos from motors @%f %f %f -> %f %f\r\n", lst, motor1angle, motor2angle, raActual, decActual);
+	
+	// Check if there is a technical meridian flip?
+	// and calculate ra, dec, alt, az...
+	double tdecActual= scopeEast ? tdec+90.0 : 90.0-tdec;
+	if (tdecActual>=-90 && tdecActual<=90) decActual= tdecActual;
+	else { 
+		scopeEast= !scopeEast;
+		decActual= scopeEast ? tdec+90.0 : 90.0-tdec;
+	}
+	raActual= raMotorDegToRa(tra); 
 	raDecToAltAz(raActual, decActual, lst, latitude, alt, az);
-	if (parked) return;
+
+	if (_parking!=0) 
+	{
+		if (_parking==1 && (fabs(motor1angle-parkMotorTarget1)>0.1 || fabs(motor2angle-parkMotorTarget2)>0.1)) // unless we are there..
+			motor1.goTo(parkMotorTarget1), motor2.goTo(parkMotorTarget2); // to to parking position!
+		else if (_parking==2 && (abs(int(motor1.getPos()-parkMotorTarget1i))>1 || abs(int(motor2.getPos()-parkMotorTarget2i))>1)) // unless we are there..
+		{
+			motor1.goToPos(parkMotorTarget1i), motor2.goToPos(parkMotorTarget2i); // to to parking position!
+		} else {
+			slewing= false, _parking= 0, parked= true;
+			if (_turnOffAtPark) turnOff(true);
+		}
+		return;
+	}
+
+	if (parked || motorOff) return;
 	// now where do we want to go?
 	if (flipping) // flipping case..
 	{ 
@@ -217,14 +250,6 @@ void CScope::HWLoop(uint64_t nowus)
 		raMoveRate=0.0, decMoveRate=0.0; raGuideRate=0.0, decGuideRate= 0.0; stopGuideRaAt=0, stopGuideDecAt=0;
 		incrementalRa= desiredRa; incrementalDec= desiredDec;
 		//trace("Flipped\r\n\r\n");
-	}
-	if (parking) 
-	{
-		if (fabs(motor1angle-parkMotor1)>0.1 || fabs(motor2angle-parkMotor2)>0.1) // unless we are there..
-			motor1.goTo(parkMotor1), motor2.goTo(parkMotor2); // to to parking position!
-		else
-			slewing= false, parking= false, parked= true;
-		return;
 	}
 	int timeToDesired= 100; 
 	if (slewing) // slewing, go to desination....

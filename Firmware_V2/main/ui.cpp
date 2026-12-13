@@ -1,6 +1,5 @@
 #include "system.h"
 #ifdef NO_UI
-bla;;;
 void doUI() { vTaskDelay(33/portTICK_PERIOD_MS); } // 30 loop per second for serial
 void beginUI() {}
 bool display_pixel(int x, int y) { return false; }
@@ -366,7 +365,7 @@ void doUI()
     
     if (keys!=0) display.screenOn(), returnToScreen1= 20*10, timeToScreenOff= timeToScreenOffConst;   // if a key is pressed, we reset the returnToScreen1 timer...
     if (returnToScreen1==0) UI= UIMain; else returnToScreen1--; // at 0, reset UI. else tick down timer
-	#ifndef PC // no screen auto off in PC mode...
+	#ifndef _MSC_VER // no screen auto off in PC mode...
 	    if (timeToScreenOff==0) { display.screenOff(); goto done; }
 	    timeToScreenOff--;
 	#endif

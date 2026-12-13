@@ -17,7 +17,6 @@
 #pragma once
 
 #include "DateTime.h"
-#include "TleException.h"
 #include "Util.h"
 
 namespace libsgp4
@@ -31,7 +30,8 @@ namespace libsgp4
 class Tle
 {
 public:
-    char const *error= nullptr;
+    char const *error = nullptr;
+    Tle() = default;
     /**
      * @details Initialise given the two lines of a tle
      * @param[in] lineOne Tle line one
@@ -70,7 +70,7 @@ public:
      * @param csvLine A single CSV data line (no header)
      * @returns A Tle object with all orbital elements populated.
      *          Line1() and Line2() will return empty strings.
-     * @throws TleException if the line is malformed or has wrong field count
+     * On malformed input, the returned object has a non-null error field.
      */
     static Tle FromCsv(const std::string& csvLine);
 
@@ -316,9 +316,9 @@ private:
 
     void Initialise();
     static bool IsValidLineLength(const std::string& str);
-    void ExtractInteger(const std::string& str, unsigned int& val);
-    void ExtractDouble(const std::string& str, int pointPos, double& val);
-    void ExtractExponential(const std::string& str, double& val);
+    bool ExtractInteger(const std::string& str, unsigned int& val);
+    bool ExtractDouble(const std::string& str, int pointPos, double& val);
+    bool ExtractExponential(const std::string& str, double& val);
 
 private:
     std::string mName;

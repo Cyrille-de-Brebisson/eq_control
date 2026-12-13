@@ -87,17 +87,14 @@ namespace
      * @returns The converted value
      * @exception TleException if the field is empty, holds a non digit or does not fit
      */
-    unsigned int ParseDigits(std::string_view text, const char* description)
+    bool ParseDigits(std::string_view text, unsigned int& value, const char* description)
     {
-        unsigned int value = 0;
         const std::from_chars_result result = std::from_chars(text.data(), text.data() + text.size(), value);
         if (result.ec != std::errc() || result.ptr != text.data() + text.size())
         {
-            int TODO; // handle error
-            //"TleException ParseDigits"; 
-            return -1;
+            return false;
         }
-        return value;
+        return true;
     }
 
     /**
@@ -121,11 +118,10 @@ namespace
         const std::string_view prefixes(ALPHA5_PREFIXES);
         const std::string_view::size_type index = prefixes.find(field[0]);
 
-        int TODO; // handle errors.
-        //if (index == std::string_view::npos) throw TleException("Unsupported Alpha-5 satellite number prefix");
-        //if (field.length() != TLE1_LEN_NORADNUM) throw TleException("Invalid length for Alpha-5 satellite number");
+        if (index == std::string_view::npos || field.length() != TLE1_LEN_NORADNUM) return false;
 
-        const unsigned int tail = ParseDigits(std::string_view(field).substr(1), "Invalid Alpha-5 satellite number");
+        unsigned int tail = 0;
+        if (!ParseDigits(std::string_view(field).substr(1), tail, "Invalid Alpha-5 satellite number")) return false;
 
         const unsigned int leading = ALPHA5_FIRST_LEADING_VALUE + static_cast<unsigned int>(index);
         val = (leading * ALPHA5_TAIL_SCALE) + tail;
@@ -140,11 +136,11 @@ namespace
  */
 void Tle::Initialise()
 {
-    int TODO; // handle error...
-    //if (!IsValidLineLength(mLineOne)) throw TleException("Invalid length for line one");
-    //if (!IsValidLineLength(mLineTwo)) throw TleException("Invalid length for line two");
-    //if (mLineOne[0] != '1') throw TleException("Invalid line beginning for line one");
-    //if (mLineTwo[0] != '2') throw TleException("Invalid line beginning for line two");
+    error = nullptr;
+    if (!IsValidLineLength(mLineOne)) { error = "Invalid length for line one"; return; }
+    if (!IsValidLineLength(mLineTwo)) { error = "Invalid length for line two"; return; }
+    if (mLineOne[0] != '1') { error = "Invalid line beginning for line one"; return; }
+    if (mLineTwo[0] != '2') { error = "Invalid line beginning for line two"; return; }
 
     unsigned int satNumber1 = 0;
     unsigned int satNumber2 = 0;
@@ -154,15 +150,15 @@ void Tle::Initialise()
 
     if (!DecodeAlpha5NoradNumber(satNumberField1, satNumber1))
     {
-        ExtractInteger(satNumberField1, satNumber1);
+        if (!ExtractInteger(satNumberField1, satNumber1)) { error = "Invalid satellite number"; return; }
     }
 
     if (!DecodeAlpha5NoradNumber(satNumberField2, satNumber2))
     {
-        ExtractInteger(satNumberField2, satNumber2);
+        if (!ExtractInteger(satNumberField2, satNumber2)) { error = "Invalid satellite number"; return; }
     }
 
-    // if (satNumber1 != satNumber2) throw TleException("Satellite numbers do not match");
+    if (satNumber1 != satNumber2) { error = "Satellite numbers do not match"; return; }
 
     mNoradNumber = satNumber1;
 
@@ -177,22 +173,24 @@ void Tle::Initialise()
     unsigned int year = 0;
     double day = 0.0;
 
-    ExtractInteger(mLineOne.substr(TLE1_COL_EPOCH_A, TLE1_LEN_EPOCH_A), year);
-    ExtractDouble(mLineOne.substr(TLE1_COL_EPOCH_B, TLE1_LEN_EPOCH_B), 4, day);
-    ExtractDouble(mLineOne.substr(TLE1_COL_MEANMOTIONDT2, TLE1_LEN_MEANMOTIONDT2), 2, mMeanMotionDt2);
-    ExtractExponential(mLineOne.substr(TLE1_COL_MEANMOTIONDDT6, TLE1_LEN_MEANMOTIONDDT6), mMeanMotionDdt6);
-    ExtractExponential(mLineOne.substr(TLE1_COL_BSTAR, TLE1_LEN_BSTAR), mBstar);
+    if (!ExtractInteger(mLineOne.substr(TLE1_COL_EPOCH_A, TLE1_LEN_EPOCH_A), year) ||
+        !ExtractDouble(mLineOne.substr(TLE1_COL_EPOCH_B, TLE1_LEN_EPOCH_B), 4, day) ||
+        !ExtractDouble(mLineOne.substr(TLE1_COL_MEANMOTIONDT2, TLE1_LEN_MEANMOTIONDT2), 2, mMeanMotionDt2) ||
+        !ExtractExponential(mLineOne.substr(TLE1_COL_MEANMOTIONDDT6, TLE1_LEN_MEANMOTIONDDT6), mMeanMotionDdt6) ||
+        !ExtractExponential(mLineOne.substr(TLE1_COL_BSTAR, TLE1_LEN_BSTAR), mBstar))
+    { error = "Invalid numeric field in line one"; return; }
 
     /*
      * line 2
      */
-    ExtractDouble(mLineTwo.substr(TLE2_COL_INCLINATION, TLE2_LEN_INCLINATION), 4, mInclination);
-    ExtractDouble(mLineTwo.substr(TLE2_COL_RAASCENDNODE, TLE2_LEN_RAASCENDNODE), 4, mRightAscendingNode);
-    ExtractDouble(mLineTwo.substr(TLE2_COL_ECCENTRICITY, TLE2_LEN_ECCENTRICITY), -1, mEccentricity);
-    ExtractDouble(mLineTwo.substr(TLE2_COL_ARGPERIGEE, TLE2_LEN_ARGPERIGEE), 4, mArgumentPerigee);
-    ExtractDouble(mLineTwo.substr(TLE2_COL_MEANANOMALY, TLE2_LEN_MEANANOMALY), 4, mMeanAnomaly);
-    ExtractDouble(mLineTwo.substr(TLE2_COL_MEANMOTION, TLE2_LEN_MEANMOTION), 3, mMeanMotion);
-    ExtractInteger(mLineTwo.substr(TLE2_COL_REVATEPOCH, TLE2_LEN_REVATEPOCH), mOrbitNumber);
+    if (!ExtractDouble(mLineTwo.substr(TLE2_COL_INCLINATION, TLE2_LEN_INCLINATION), 4, mInclination) ||
+        !ExtractDouble(mLineTwo.substr(TLE2_COL_RAASCENDNODE, TLE2_LEN_RAASCENDNODE), 4, mRightAscendingNode) ||
+        !ExtractDouble(mLineTwo.substr(TLE2_COL_ECCENTRICITY, TLE2_LEN_ECCENTRICITY), -1, mEccentricity) ||
+        !ExtractDouble(mLineTwo.substr(TLE2_COL_ARGPERIGEE, TLE2_LEN_ARGPERIGEE), 4, mArgumentPerigee) ||
+        !ExtractDouble(mLineTwo.substr(TLE2_COL_MEANANOMALY, TLE2_LEN_MEANANOMALY), 4, mMeanAnomaly) ||
+        !ExtractDouble(mLineTwo.substr(TLE2_COL_MEANMOTION, TLE2_LEN_MEANMOTION), 3, mMeanMotion) ||
+        !ExtractInteger(mLineTwo.substr(TLE2_COL_REVATEPOCH, TLE2_LEN_REVATEPOCH), mOrbitNumber))
+    { error = "Invalid numeric field in line two"; return; }
 
     if (year < 57)
     {
@@ -224,9 +222,9 @@ bool Tle::IsValidLineLength(const std::string& str)
  *
  * @param[in] str The string to convert
  * @param[out] val The result
- * @exception TleException on conversion error
+     * @returns Whether conversion succeeded.
  */
-void Tle::ExtractInteger(const std::string& str, unsigned int& val)
+bool Tle::ExtractInteger(const std::string& str, unsigned int& val)
 {
     const std::string_view field(str);
     const std::string_view::size_type firstDigit = field.find_first_not_of(' ');
@@ -234,10 +232,10 @@ void Tle::ExtractInteger(const std::string& str, unsigned int& val)
     if (firstDigit == std::string_view::npos)
     {
         val = 0;
-        return;
+        return true;
     }
 
-    val = ParseDigits(field.substr(firstDigit), "Unexpected non digit");
+    return ParseDigits(field.substr(firstDigit), val, "Unexpected non digit");
 }
 
 /**
@@ -245,9 +243,9 @@ void Tle::ExtractInteger(const std::string& str, unsigned int& val)
  * @param[in] str The string to convert
  * @param[in] pointPos The position of the decimal point. (-1 if none)
  * @param[out] val The result
- * @exception TleException on conversion error
+ * @returns Whether conversion succeeded.
  */
-void Tle::ExtractDouble(const std::string& str, int pointPos, double& val)
+bool Tle::ExtractDouble(const std::string& str, int pointPos, double& val)
 {
     std::string temp;
     bool foundDigit = false;
@@ -280,14 +278,8 @@ void Tle::ExtractDouble(const std::string& str, int pointPos, double& val)
                     foundDigit = true;
                     temp += *i;
                 }
-                else if (foundDigit)
-                {int TODO; // handle error
-                    break; //throw TleException("Unexpected non digit");
-                }
-                else if (*i != ' ')
-                {int TODO; // handle error
-                    break; // throw TleException("Invalid character");
-                }
+                else if (foundDigit) { return false; }
+                else if (*i != ' ') { return false; }
             }
         }
         /*
@@ -311,10 +303,7 @@ void Tle::ExtractDouble(const std::string& str, int pointPos, double& val)
                 temp += *i;
             }
             else
-            {
-                int TODO; // handle error
-                    break; //throw TleException("Failed to find decimal point");
-            }
+            { return false; }
         }
         /*
          * fraction part
@@ -344,26 +333,25 @@ void Tle::ExtractDouble(const std::string& str, int pointPos, double& val)
             }
             else
             {
-                int TORO; // error
-                //throw TleException("Invalid digit");
+                return false;
             }
         }
     }
 
     if (!Util::FromString<double>(temp, val))
     {
-        int TORO; // error
-        //throw TleException("Failed to convert value to double");
+        return false;
     }
+    return true;
 }
 
 /**
  * Convert a string containing an exponential
  * @param[in] str The string to convert
  * @param[out] val The result
- * @exception TleException on conversion error
+ * @returns Whether conversion succeeded.
  */
-void Tle::ExtractExponential(const std::string& str, double& val)
+bool Tle::ExtractExponential(const std::string& str, double& val)
 {
     std::string temp;
 
@@ -382,8 +370,7 @@ void Tle::ExtractExponential(const std::string& str, double& val)
             }
             else
             {
-                int TODO; // error
-                //throw TleException("Invalid sign");
+                return false;
             }
         }
         else if (i == str.end() - 2)
@@ -395,8 +382,7 @@ void Tle::ExtractExponential(const std::string& str, double& val)
             }
             else
             {
-                int TODO; // error
-                //throw TleException("Invalid exponential sign");
+                return false;
             }
         }
         else
@@ -407,15 +393,16 @@ void Tle::ExtractExponential(const std::string& str, double& val)
             }
             else
             {
-                int TODO; //throw TleException("Invalid digit");
+                return false;
             }
         }
     }
 
     if (!Util::FromString<double>(temp, val))
     {
-        int TODO; //throw TleException("Failed to convert value to double");
+        return false;
     }
+    return true;
 }
 
 /**
@@ -492,7 +479,10 @@ namespace
         {
             digits += '0';
         }
-        return std::stoi(digits.substr(0, 6));
+        unsigned int value = 0;
+        const std::string microseconds = digits.substr(0, 6);
+        const std::from_chars_result result = std::from_chars(microseconds.data(), microseconds.data() + microseconds.size(), value);
+        return result.ec == std::errc() && result.ptr == microseconds.data() + microseconds.size() ? static_cast<int>(value) : 0;
     }
 
     bool ParseUnsigned(const std::string& s, std::string::size_type& pos, unsigned int& value)
@@ -538,22 +528,20 @@ namespace
         return pos == s.size();
     }
 
-    double ParseCsvDouble(const std::string& field, const char* description)
+    bool ParseCsvDouble(const std::string& field, double& value, const char* description)
     {
-        std::string::size_type pos = 0;
-        double value = 0.0;
-        value = std::stod(field, &pos);
-        int TODO; // error management
-        return value;
+        const char* const begin = field.data();
+        const char* const end = begin + field.size();
+        const std::from_chars_result result = std::from_chars(begin, end, value);
+        return result.ec == std::errc() && result.ptr == end;
     }
 
-    unsigned int ParseCsvUnsigned(const std::string& field, const char* description)
+    bool ParseCsvUnsigned(const std::string& field, unsigned int& value, const char* description)
     {
-        std::string::size_type pos = 0;
-        unsigned long value = 0;
-        value = std::stoul(field, &pos);
-        int TODO; // error management
-        return static_cast<unsigned int>(value);
+        const char* const begin = field.data();
+        const char* const end = begin + field.size();
+        const std::from_chars_result result = std::from_chars(begin, end, value);
+        return result.ec == std::errc() && result.ptr == end;
     }
 } // namespace
 
@@ -564,33 +552,35 @@ Tle Tle::FromCsv(const std::string& csvLine)
 
     if (fields.size() != EXPECTED_FIELDS)
     {
-        int TODO; //throw TleException("Invalid CSV field count");
+        Tle result;
+        result.error = "Invalid CSV field count";
+        return result;
     }
 
     const std::string& name = fields[0];
     const std::string& intDesignator = fields[1];
     const std::string& epochStr = fields[2];
-    const double meanMotion = ParseCsvDouble(fields[3], "mean motion");
-    const double eccentricity = ParseCsvDouble(fields[4], "eccentricity");
-    const double inclination = ParseCsvDouble(fields[5], "inclination");
-    const double raan = ParseCsvDouble(fields[6], "right ascension");
-    const double argPerigee = ParseCsvDouble(fields[7], "argument of perigee");
-    const double meanAnomaly = ParseCsvDouble(fields[8], "mean anomaly");
+    double meanMotion = 0.0, eccentricity = 0.0, inclination = 0.0, raan = 0.0;
+    double argPerigee = 0.0, meanAnomaly = 0.0, bstar = 0.0, meanMotionDt2 = 0.0, meanMotionDdt6 = 0.0;
+    if (!ParseCsvDouble(fields[3], meanMotion, "mean motion") || !ParseCsvDouble(fields[4], eccentricity, "eccentricity") ||
+        !ParseCsvDouble(fields[5], inclination, "inclination") || !ParseCsvDouble(fields[6], raan, "right ascension") ||
+        !ParseCsvDouble(fields[7], argPerigee, "argument of perigee") || !ParseCsvDouble(fields[8], meanAnomaly, "mean anomaly"))
+    { Tle result; result.error = "Invalid CSV numeric field"; return result; }
     // fields[9] = ephemeris type (unused)
     // fields[10] = classification type (unused)
-    const unsigned int noradNumber = ParseCsvUnsigned(fields[11], "norad number");
+    unsigned int noradNumber = 0;
+    if (!ParseCsvUnsigned(fields[11], noradNumber, "norad number")) { Tle result; result.error = "Invalid CSV NORAD number"; return result; }
     // fields[12] = element set number (unused)
-    const unsigned int orbitNumber = ParseCsvUnsigned(fields[13], "orbit number");
-    const double bstar = ParseCsvDouble(fields[14], "bstar");
-    const double meanMotionDt2 = ParseCsvDouble(fields[15], "mean motion dt2");
-    const double meanMotionDdt6 = ParseCsvDouble(fields[16], "mean motion ddt6");
+    unsigned int orbitNumber = 0;
+    if (!ParseCsvUnsigned(fields[13], orbitNumber, "orbit number") || !ParseCsvDouble(fields[14], bstar, "bstar") ||
+        !ParseCsvDouble(fields[15], meanMotionDt2, "mean motion dt2") || !ParseCsvDouble(fields[16], meanMotionDdt6, "mean motion ddt6"))
+    { Tle result; result.error = "Invalid CSV numeric field"; return result; }
 
-    int TODO; //error
-    //if (!std::isfinite(meanMotion) || meanMotion <= 0.0) throw TleException("Invalid CSV mean motion");
-    //if (!std::isfinite(eccentricity) || eccentricity < 0.0 || eccentricity >= 1.0) throw TleException("Invalid CSV eccentricity");
-    //if (!std::isfinite(inclination) || inclination < 0.0 || inclination > 180.0) throw TleException("Invalid CSV inclination");
-    //if (!std::isfinite(raan) || !std::isfinite(argPerigee) || !std::isfinite(meanAnomaly)) throw TleException("Invalid CSV angle");
-    //if (!std::isfinite(bstar) || !std::isfinite(meanMotionDt2) || !std::isfinite(meanMotionDdt6)) throw TleException("Invalid CSV drag coefficient");
+    if (!std::isfinite(meanMotion) || meanMotion <= 0.0) { Tle result; result.error = "Invalid CSV mean motion"; return result; }
+    if (!std::isfinite(eccentricity) || eccentricity < 0.0 || eccentricity >= 1.0) { Tle result; result.error = "Invalid CSV eccentricity"; return result; }
+    if (!std::isfinite(inclination) || inclination < 0.0 || inclination > 180.0) { Tle result; result.error = "Invalid CSV inclination"; return result; }
+    if (!std::isfinite(raan) || !std::isfinite(argPerigee) || !std::isfinite(meanAnomaly)) { Tle result; result.error = "Invalid CSV angle"; return result; }
+    if (!std::isfinite(bstar) || !std::isfinite(meanMotionDt2) || !std::isfinite(meanMotionDdt6)) { Tle result; result.error = "Invalid CSV drag coefficient"; return result; }
 
     std::string::size_type dotPos = epochStr.rfind('.');
     const std::string dateTimeStr = dotPos == std::string::npos ? epochStr : epochStr.substr(0, dotPos);
@@ -598,7 +588,7 @@ Tle Tle::FromCsv(const std::string& csvLine)
     unsigned int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
     if (!ParseIsoDateTime(dateTimeStr, year, month, day, hour, minute, second))
     {
-        int TODO; //throw TleException("Invalid epoch format");
+        Tle result; result.error = "Invalid epoch format"; return result;
     }
     int microsecond = dotPos == std::string::npos ? 0 : ParseIsoMicrosecond(epochStr.substr(dotPos + 1));
 

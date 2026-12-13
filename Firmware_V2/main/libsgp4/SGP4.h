@@ -16,10 +16,8 @@
 
 #pragma once
 
-#include "DecayedException.h"
 #include "Eci.h"
 #include "OrbitalElements.h"
-#include "SatelliteException.h"
 #include "Tle.h"
 
 namespace libsgp4
@@ -37,7 +35,7 @@ namespace libsgp4
 class SGP4
 {
 public:
-    char const *error= nullptr;
+    mutable char const *error = nullptr;
     explicit SGP4(const Tle& tle)
         : mElements(tle)
     {
@@ -179,7 +177,7 @@ private:
                                    double& ayCoeff);
     Eci FindPositionSDP4(double tsince) const;
     Eci FindPositionSGP4(double tsince) const;
-    static Eci CalculateFinalPositionVelocity(const DateTime& date,
+    Eci CalculateFinalPositionVelocity(const DateTime& date,
                                               double eccentricity,
                                               double semiMajorAxis,
                                               double argPerigee,
@@ -192,7 +190,7 @@ private:
                                               double sinSqInc,
                                               double sevenCosSqIncMinus1,
                                               double cosInclination0,
-                                              double sinInclination0);
+                                               double sinInclination0) const;
     /**
      * Deep space initialisation
      */

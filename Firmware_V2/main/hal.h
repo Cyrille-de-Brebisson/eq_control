@@ -1,7 +1,27 @@
 #include "stdint.h"
 
-// #define NO_UI // define to remove UI
+uint32_t nowms();
+uint64_t nowus();
 
+// Define one of these to select your board
+//#define REDBOARD
+#define HARMONIC_MAIN
+//#define BNO // BNO does not work :-( I can read the data, but am unable to do the math...
+#define HASAS5045B
+
+class AS5045B { public:
+    #ifdef HASAS5045B
+        static bool valid;      // true if reading is valid
+        static int angle12Bits; // reading...
+        static void begin();
+    #else
+        static bool const valid= false;
+        static int const angle12Bits= 0;
+        void begin() { }
+    #endif
+};
+
+#ifdef REDBOARD
 static int const stepperUartPin= 6;
 static int const adrRa= 1;
 static int const stepPinRa= 5;
@@ -9,11 +29,40 @@ static int const adrDec= 2;
 static int const stepPinDec= 7;
 static int const adrFoc= 0;
 static int const stepPinFoc= 8;
-static int const LCD_SLC= 20;
-static int const LCD_SDA= 21;
+static int const I2C_SLC= 20;
+static int const I2C_SDA= 21;
+#endif
+
+#ifdef HARMONIC_MAIN
+#define NO_UI
+static int const stepperUartPin= 4;
+static int const adrRa= 0;
+static int const stepPinRa= 0;
+static int const adrDec= 1;
+static int const stepPinDec= 1;
+static int const adrFoc= 2;
+static int const stepPinFoc= 3;
+static int const I2C_SLC= 20; // This is used for BNO and motor magnetic sensor
+static int const I2C_SDA= 21;
+static int const JoystickTx= 6; // rs232 for external joystick..
+static int const JoystickRx= 5;
+#endif
+
+#ifdef BNO
+    uint32_t *execBNO(char cmd, uint32_t i, uint32_t j); // perform a BNO actions from serial command.
+    void BNOTask(void *);
+    #define DoBNO() xTaskCreate(BNOTask, "BNO", 4096, nullptr, 2, nullptr);
+    uint32_t *getBNOData(); // return pointer on structure which is { length then structure }
+#else
+    static void inline DoBNO() {}
+    static uint32_t inline *execBNO(char cmd, uint32_t i, uint32_t j) { return nullptr; }
+    static uint32_t inline *getBNOData() { return nullptr; }
+#endif
+
 
 #ifdef ESP_PLATFORM
 #define atomic_exchange(a,b) __atomic_exchange_n(&a, b, __ATOMIC_ACQ_REL)
+#define trace(...)
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
@@ -74,8 +123,8 @@ class CI2C { public:
         if (bus_handle!=nullptr) return;
         i2c_master_bus_config_t bus_config = {
             .i2c_port = I2C_NUM_0,
-            .sda_io_num = gpio_num_t(LCD_SDA),
-            .scl_io_num = gpio_num_t(LCD_SLC),
+            .sda_io_num = gpio_num_t(I2C_SDA),
+            .scl_io_num = gpio_num_t(I2C_SLC),
             .clk_source = I2C_CLK_SRC_DEFAULT,
             .glitch_ignore_cnt = 7,
             .flags = { .enable_internal_pullup = 1 }
@@ -97,11 +146,10 @@ class CI2C { public:
     { 
         i2c_master_transmit(dev[device], d, nb, 1000/portTICK_PERIOD_MS);
     }
-    bool inline read(int device, int len1, uint8_t *out, int len2, uint8_t *in)
+    esp_err_t inline read(int device, int len1, uint8_t *out, int len2, uint8_t *in)
     {
-        return i2c_master_transmit_receive(dev[device], out, len1, in, len2, 1000/portTICK_PERIOD_MS)==0;
+        return i2c_master_transmit_receive(dev[device], out, len1, in, len2, 1000/portTICK_PERIOD_MS);
     }
- 
 };
 #endif
 
@@ -146,10 +194,20 @@ static inline void trace(const char* format, ...)
     OutputDebugStringA(buffer);
 }
 static void inline xTaskCreate(void (*cb)(void*), char const *, int stack, void *p, int, void*) { CreateThread(0, stack, (LPTHREAD_START_ROUTINE)cb, p, 0, nullptr); }
+static void inline vTaskDelete(void*) { TerminateThread(0, 0); }
+typedef int esp_err_t;
 class CI2C { public: // windows version of I2C (send data to LCD)
     void begin() { }
-    void send(int device, uint8_t const *i, int16_t nb)  { Sleep(50); }
+        bool (*_send)(int device, uint8_t const *i, int16_t nb)= nullptr; // allows to override for debugging/simulation
+    void send(int device, uint8_t const *i, int16_t nb) { if (_send!=nullptr) if (_send(device, i, nb)) return; Sleep(50); }
     void setupDevice(int, int, int) {}
+        esp_err_t (*_read)(int device, int len1, uint8_t *out, int len2, uint8_t *in)= nullptr;
+    esp_err_t inline read(int device, int len1, uint8_t *out, int len2, uint8_t *in)
+    {
+        if (_read!=nullptr) return _read(device, len1, out, len2, in);
+        memset(in, 0, len2);
+        return 0;
+    }
 };
 #define STATS
 struct TStat {
@@ -165,8 +223,3 @@ typedef std::vector<TStat*> CData;
 extern CData stats;
 extern bool stopStats;
 #endif
-
-
-uint32_t IRAM_ATTR nowms();
-uint64_t IRAM_ATTR nowus();
-uint32_t Milisecond();
